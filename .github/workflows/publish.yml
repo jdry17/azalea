@@ -1,0 +1,72 @@
+name: Build and publish package
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  id-token: write # OIDC token for azure/login
+  contents: read
+
+concurrency:
+  group: publish-package
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+    secrets: inherit # tests.yml needs the registry and feed secrets
+
+  publish:
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # The twine URL from the feed's "Connect to feed" page, e.g.
+      # https://pkgs.dev.azure.com/<organisation>/<project>/_packaging/<feed>/pypi/upload/
+      TWINE_REPOSITORY_URL: ${{ vars.AZURE_ARTIFACTS_UPLOAD_URL }}
+    steps:
+      - name: Check the feed is configured
+        run: |
+          if [ -z "$TWINE_REPOSITORY_URL" ]; then
+            echo "::error::Set the AZURE_ARTIFACTS_UPLOAD_URL repository variable to the feed's twine upload URL."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Stamp a unique build version
+        run: |
+          # Same format as the old GitLab pipeline:
+          # <VERSION.txt>+<UTC timestamp>.<short commit>, e.g. 0.1.0+20261204172723.48614cf1
+          VERSION="$(tr -d '[:space:]' < VERSION.txt)+$(date -u +%Y%m%d%H%M%S).${GITHUB_SHA::8}"
+          echo "$VERSION" > VERSION.txt
+          echo "PACKAGE_VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install build twine
+          python -m build
+          python -m twine check dist/*
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+
+      - name: Publish to Azure Artifacts
+        env:
+          TWINE_USERNAME: azure
+        run: |
+          # 499b84ac-1321-427f-aa17-267ca6975798 is the Azure DevOps resource ID.
+          TWINE_PASSWORD="$(az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 --query accessToken --output tsv)"
+          echo "::add-mask::$TWINE_PASSWORD"
+          export TWINE_PASSWORD
+          python -m twine upload --non-interactive dist/*
+          echo "Published azalea $PACKAGE_VERSION (commit $GITHUB_SHA) to Azure Artifacts." >> "$GITHUB_STEP_SUMMARY"

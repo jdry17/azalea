@@ -1,0 +1,54 @@
+name: Lint and test
+
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+# Both jobs run inside the platform base image (Python 3.14 with pinned packages),
+# pulled from the private registry acrfpprism with the ACR_USERNAME and ACR_PASSWORD
+# repository secrets. Workflows that call this one must pass `secrets: inherit`.
+jobs:
+  ruff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container:
+      image: acrfpprism.azurecr.io/platform:env-2026.1
+      credentials:
+        username: ${{ secrets.ACR_USERNAME }}
+        password: ${{ secrets.ACR_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: python -m pip install ruff==0.15.11
+      - run: ruff check .
+
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: acrfpprism.azurecr.io/platform:env-2026.1
+      credentials:
+        username: ${{ secrets.ACR_USERNAME }}
+        password: ${{ secrets.ACR_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install the package and its dependencies
+        # azalea depends on pytrade, which is in the private Azure Artifacts feed rather
+        # than on pypi.org. The feed has pypi.org as an upstream, so it is pip's only index
+        # (the old GitLab pipeline did the same with the GitLab package registry).
+        # AZURE_ARTIFACTS_TOKEN is an Azure DevOps personal access token with the
+        # Packaging (Read) scope.
+        env:
+          PIP_INDEX_URL: https://azure:${{ secrets.AZURE_ARTIFACTS_TOKEN }}@pkgs.dev.azure.com/findlaypark/Prism/_packaging/main/pypi/simple/
+        run: python -m pip install .
+      - name: Run unit tests
+        run: python -m pytest tests/unit --junitxml=report.xml
+      - name: Keep the test report
+        if: ${{ !cancelled() && hashFiles('report.xml') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: report.xml
+          retention-days: 14
